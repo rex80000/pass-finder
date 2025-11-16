@@ -50,7 +50,7 @@ class DocumentSearcher:
             '.txt': self.search_txt
         }
 
-    def search_directory(self, directory: str, keywords: List[str]) -> List[SearchResult]:
+    def search_directory(self, directory: str, keywords: List[str], stop_event=None) -> List[SearchResult]:
         """디렉토리 내의 모든 문서를 검색"""
         results = []
         directory_path = Path(directory)
@@ -60,19 +60,43 @@ class DocumentSearcher:
 
         # 모든 파일 순회
         for file_path in directory_path.rglob('*'):
+            # 중단 확인
+            if stop_event and stop_event.is_set():
+                break
+
             if file_path.is_file():
                 extension = file_path.suffix.lower()
                 if extension in self.supported_extensions:
                     try:
                         search_func = self.supported_extensions[extension]
-                        file_results = search_func(str(file_path), keywords)
+                        file_results = search_func(str(file_path), keywords, stop_event)
                         results.extend(file_results)
                     except Exception as e:
                         print(f"파일 검색 오류 ({file_path}): {str(e)}")
 
         return results
 
-    def search_excel(self, file_path: str, keywords: List[str]) -> List[SearchResult]:
+    def search_specific_files(self, file_paths: List[str], keywords: List[str], stop_event=None) -> List[SearchResult]:
+        """특정 파일들에서만 키워드 검색"""
+        results = []
+
+        for file_path in file_paths:
+            # 중단 확인
+            if stop_event and stop_event.is_set():
+                break
+
+            extension = Path(file_path).suffix.lower()
+            if extension in self.supported_extensions:
+                try:
+                    search_func = self.supported_extensions[extension]
+                    file_results = search_func(file_path, keywords, stop_event)
+                    results.extend(file_results)
+                except Exception as e:
+                    print(f"파일 검색 오류 ({file_path}): {str(e)}")
+
+        return results
+
+    def search_excel(self, file_path: str, keywords: List[str], stop_event=None) -> List[SearchResult]:
         """Excel 파일 검색"""
         results = []
 
@@ -80,9 +104,17 @@ class DocumentSearcher:
             workbook = openpyxl.load_workbook(file_path, data_only=True)
 
             for sheet_name in workbook.sheetnames:
+                # 중단 확인
+                if stop_event and stop_event.is_set():
+                    break
+
                 sheet = workbook[sheet_name]
 
                 for row_idx, row in enumerate(sheet.iter_rows(values_only=False), start=1):
+                    # 중단 확인
+                    if stop_event and stop_event.is_set():
+                        break
+
                     for col_idx, cell in enumerate(row, start=1):
                         if cell.value is None:
                             continue
@@ -133,7 +165,7 @@ class DocumentSearcher:
 
         return results
 
-    def search_word(self, file_path: str, keywords: List[str]) -> List[SearchResult]:
+    def search_word(self, file_path: str, keywords: List[str], stop_event=None) -> List[SearchResult]:
         """Word 파일 검색"""
         results = []
 
@@ -142,6 +174,9 @@ class DocumentSearcher:
 
             # 단락별로 검색
             for para_idx, paragraph in enumerate(doc.paragraphs, start=1):
+                # 중단 확인
+                if stop_event and stop_event.is_set():
+                    break
                 text = paragraph.text
 
                 if not text.strip():
@@ -166,7 +201,15 @@ class DocumentSearcher:
 
             # 표(Table) 검색
             for table_idx, table in enumerate(doc.tables, start=1):
+                # 중단 확인
+                if stop_event and stop_event.is_set():
+                    break
+
                 for row_idx, row in enumerate(table.rows, start=1):
+                    # 중단 확인
+                    if stop_event and stop_event.is_set():
+                        break
+
                     for col_idx, cell in enumerate(row.cells, start=1):
                         text = cell.text
 
@@ -196,7 +239,7 @@ class DocumentSearcher:
 
         return results
 
-    def search_pdf(self, file_path: str, keywords: List[str]) -> List[SearchResult]:
+    def search_pdf(self, file_path: str, keywords: List[str], stop_event=None) -> List[SearchResult]:
         """PDF 파일 검색"""
         results = []
 
@@ -205,6 +248,9 @@ class DocumentSearcher:
                 pdf_reader = PyPDF2.PdfReader(file)
 
                 for page_num in range(len(pdf_reader.pages)):
+                    # 중단 확인
+                    if stop_event and stop_event.is_set():
+                        break
                     page = pdf_reader.pages[page_num]
                     text = page.extract_text()
 
@@ -241,7 +287,7 @@ class DocumentSearcher:
 
         return results
 
-    def search_txt(self, file_path: str, keywords: List[str]) -> List[SearchResult]:
+    def search_txt(self, file_path: str, keywords: List[str], stop_event=None) -> List[SearchResult]:
         """텍스트 파일 검색"""
         results = []
 
@@ -265,6 +311,10 @@ class DocumentSearcher:
             lines = content.split('\n')
 
             for line_num, line in enumerate(lines, start=1):
+                # 중단 확인
+                if stop_event and stop_event.is_set():
+                    break
+
                 if not line.strip():
                     continue
 

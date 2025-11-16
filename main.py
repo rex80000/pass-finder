@@ -29,6 +29,9 @@ class DocumentSearchApp:
         # 검색 결과 저장
         self.search_results = []
 
+        # 검색 중단 플래그
+        self.stop_search = threading.Event()
+
         # UI 구성
         self.setup_ui()
 
@@ -49,6 +52,15 @@ class DocumentSearchApp:
 
         ttk.Button(path_frame, text="찾아보기", command=self.browse_directory).pack(side=tk.LEFT, padx=5)
 
+        # 파일명 검색
+        filename_frame = ttk.Frame(search_frame)
+        filename_frame.pack(fill=tk.X, pady=5)
+
+        ttk.Label(filename_frame, text="검색 파일명:").pack(side=tk.LEFT, padx=5)
+        self.filename_entry = ttk.Entry(filename_frame, width=60)
+        self.filename_entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
+        ttk.Label(filename_frame, text="(쉼표로 구분, 선택사항)").pack(side=tk.LEFT, padx=5)
+
         # 키워드 입력
         keyword_frame = ttk.Frame(search_frame)
         keyword_frame.pack(fill=tk.X, pady=5)
@@ -56,13 +68,15 @@ class DocumentSearchApp:
         ttk.Label(keyword_frame, text="검색 키워드:").pack(side=tk.LEFT, padx=5)
         self.keyword_entry = ttk.Entry(keyword_frame, width=60)
         self.keyword_entry.pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
-        ttk.Label(keyword_frame, text="(쉼표로 구분)").pack(side=tk.LEFT, padx=5)
+        ttk.Label(keyword_frame, text="(쉼표로 구분, 선택사항)").pack(side=tk.LEFT, padx=5)
 
         # 검색 버튼
         button_frame = ttk.Frame(search_frame)
         button_frame.pack(fill=tk.X, pady=5)
 
         ttk.Button(button_frame, text="검색 시작", command=self.start_search).pack(side=tk.LEFT, padx=5)
+        self.stop_button = ttk.Button(button_frame, text="검색 중단", command=self.stop_search_action, state=tk.DISABLED)
+        self.stop_button.pack(side=tk.LEFT, padx=5)
         ttk.Button(button_frame, text="결과 초기화", command=self.clear_results).pack(side=tk.LEFT, padx=5)
 
         # 진행 상태 표시
@@ -142,13 +156,15 @@ class DocumentSearchApp:
         """검색 시작"""
         directory = self.path_entry.get().strip()
         keywords_str = self.keyword_entry.get().strip()
+        filename_str = self.filename_entry.get().strip()
 
         if not directory:
             messagebox.showwarning("입력 오류", "검색 경로를 입력해주세요.")
             return
 
-        if not keywords_str:
-            messagebox.showwarning("입력 오류", "검색 키워드를 입력해주세요.")
+        # 파일명과 키워드 중 하나는 입력되어야 함
+        if not keywords_str and not filename_str:
+            messagebox.showwarning("입력 오류", "검색 파일명 또는 검색 키워드를 입력해주세요.")
             return
 
         if not os.path.exists(directory):
@@ -156,40 +172,120 @@ class DocumentSearchApp:
             return
 
         # 키워드 파싱 (쉼표로 구분)
-        keywords = [k.strip() for k in keywords_str.split(',') if k.strip()]
+        keywords = [k.strip() for k in keywords_str.split(',') if k.strip()] if keywords_str else []
 
-        if not keywords:
-            messagebox.showwarning("입력 오류", "유효한 키워드를 입력해주세요.")
-            return
+        # 파일명 파싱 (쉼표로 구분)
+        filenames = [f.strip() for f in filename_str.split(',') if f.strip()] if filename_str else []
 
         # 기존 결과 초기화
         self.clear_results()
 
+        # 검색 중단 플래그 초기화
+        self.stop_search.clear()
+
         # 검색 스레드 시작
         self.progress_label.config(text="검색 중...")
         self.progress_bar.start()
+        self.stop_button.config(state=tk.NORMAL)
 
         search_thread = threading.Thread(
             target=self.perform_search,
-            args=(directory, keywords),
+            args=(directory, keywords, filenames),
             daemon=True
         )
         search_thread.start()
 
-    def perform_search(self, directory, keywords):
+    def stop_search_action(self):
+        """검색 중단"""
+        self.stop_search.set()
+        self.progress_label.config(text="검색 중단 중...")
+        self.stop_button.config(state=tk.DISABLED)
+
+    def perform_search(self, directory, keywords, filenames):
         """실제 검색 수행 (별도 스레드)"""
         try:
-            results = self.searcher.search_directory(directory, keywords)
-            self.search_results = results
+            from pathlib import Path
+            results = []
 
-            # UI 업데이트는 메인 스레드에서
-            self.root.after(0, self.update_results, results)
+            # 경우 1: 파일명만 검색
+            if filenames and not keywords:
+                results = self.search_files_by_name(directory, filenames)
+
+            # 경우 2: 키워드만 검색 (기존 방식)
+            elif keywords and not filenames:
+                results = self.searcher.search_directory(directory, keywords, self.stop_search)
+
+            # 경우 3: 파일명과 키워드 둘 다 검색
+            elif filenames and keywords:
+                # 먼저 파일명으로 필터링
+                matched_files = self.search_files_by_name(directory, filenames)
+
+                # 매칭된 파일들에서만 키워드 검색
+                if matched_files and not self.stop_search.is_set():
+                    matched_paths = [r.file_path for r in matched_files]
+                    results = self.searcher.search_specific_files(matched_paths, keywords, self.stop_search)
+
+            if self.stop_search.is_set():
+                self.root.after(0, self.show_message, "검색이 중단되었습니다.")
+            else:
+                self.search_results = results
+                # UI 업데이트는 메인 스레드에서
+                self.root.after(0, self.update_results, results)
 
         except Exception as e:
             self.root.after(0, self.show_error, f"검색 중 오류 발생: {str(e)}")
 
         finally:
             self.root.after(0, self.search_complete)
+
+    def search_files_by_name(self, directory, filenames):
+        """파일명으로 파일 검색"""
+        from pathlib import Path
+        results = []
+        directory_path = Path(directory)
+
+        try:
+            for file_path in directory_path.rglob('*'):
+                # 중단 확인
+                if self.stop_search.is_set():
+                    break
+
+                if file_path.is_file():
+                    file_name = file_path.name.lower()
+                    extension = file_path.suffix.lower()
+
+                    # 지원하는 파일 형식만 검색
+                    if extension not in ['.xlsx', '.xls', '.docx', '.doc', '.pdf', '.txt']:
+                        continue
+
+                    # 파일명에 검색어가 포함되어 있는지 확인
+                    for search_name in filenames:
+                        if search_name.lower() in file_name:
+                            # 파일 타입 결정
+                            if extension in ['.xlsx', '.xls']:
+                                file_type = 'Excel'
+                            elif extension in ['.docx', '.doc']:
+                                file_type = 'Word'
+                            elif extension == '.pdf':
+                                file_type = 'PDF'
+                            else:
+                                file_type = 'Text'
+
+                            result = SearchResult(
+                                file_path=str(file_path),
+                                file_type=file_type,
+                                keyword=search_name,
+                                location="파일명 검색",
+                                content=f"파일명: {file_path.name}",
+                                extra_info={'search_type': 'filename'}
+                            )
+                            results.append(result)
+                            break  # 하나의 검색어에 매칭되면 다음 파일로
+
+        except Exception as e:
+            print(f"파일명 검색 오류: {str(e)}")
+
+        return results
 
     def update_results(self, results):
         """검색 결과 테이블 업데이트"""
@@ -213,6 +309,12 @@ class DocumentSearchApp:
     def search_complete(self):
         """검색 완료 처리"""
         self.progress_bar.stop()
+        self.stop_button.config(state=tk.DISABLED)
+
+    def show_message(self, message):
+        """일반 메시지 표시"""
+        messagebox.showinfo("알림", message)
+        self.progress_label.config(text=message)
 
     def clear_results(self):
         """검색 결과 초기화"""
@@ -236,7 +338,12 @@ class DocumentSearchApp:
 
         if 0 <= item_index < len(self.search_results):
             result = self.search_results[item_index]
-            self.opener.open_search_result(result)
+
+            # 파일명 검색 결과인 경우 파일만 열기
+            if result.extra_info.get('search_type') == 'filename':
+                self.opener.open_file(result.file_path)
+            else:
+                self.opener.open_search_result(result)
 
     def edit_selected_item(self):
         """선택된 항목 편집"""
